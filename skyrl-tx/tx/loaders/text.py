@@ -5,7 +5,11 @@ from transformers import PreTrainedTokenizer
 from tx.loaders.common import LoaderIterator
 
 
-def text(tokenizer: PreTrainedTokenizer, dataset: Dataset, batch_size: int) -> LoaderIterator:
+def text(
+    tokenizer: PreTrainedTokenizer,
+    dataset: Dataset,
+    batch_size: int,
+) -> LoaderIterator:
     "Data loader for text data. It returns an iterator over (batch, metrics) elements."
 
     for data in dataset.iter(batch_size=batch_size):

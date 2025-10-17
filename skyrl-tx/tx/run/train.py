@@ -1,12 +1,14 @@
+import inspect
 import json
 from pathlib import Path
 import sys
 
 from datasets import Dataset, load_dataset
 import jax
+from jax import numpy as jnp
 from flax import nnx
 import optax
-from transformers import AutoConfig, AutoTokenizer
+from transformers import AutoConfig, AutoProcessor, AutoTokenizer
 import typer
 
 from tx.loaders import get_loader
@@ -17,9 +19,27 @@ app = typer.Typer()
 
 
 def loss_fn(model, batch):
-    logits = model(batch["text"], attention_mask=batch["attention_mask"])["logits"]
-    loss = optax.softmax_cross_entropy_with_integer_labels(logits=logits, labels=batch["target"])
-    return loss.mean(), logits
+    forward_kwargs = {"attention_mask": batch.get("attention_mask")}
+    if "pixel_values" in batch:
+        forward_kwargs["pixel_values"] = batch["pixel_values"]
+    if "image_token_mask" in batch:
+        forward_kwargs["image_token_mask"] = batch["image_token_mask"]
+    logits = model(batch["text"], **forward_kwargs)["logits"]
+
+    targets = batch["target"]
+    loss_mask = batch.get("loss_mask")
+    if loss_mask is not None:
+        loss_mask = loss_mask.astype(logits.dtype)
+        safe_targets = jnp.where(loss_mask > 0, targets, 0)
+    else:
+        safe_targets = targets
+
+    per_token_loss = optax.softmax_cross_entropy_with_integer_labels(logits=logits, labels=safe_targets)
+    if loss_mask is not None:
+        loss = (per_token_loss * loss_mask).sum() / jnp.maximum(loss_mask.sum(), 1.0)
+    else:
+        loss = per_token_loss.mean()
+    return loss, logits
 
 
 @nnx.jit
@@ -52,6 +72,11 @@ def train(
         help="Arguments for the optax optimizer (in JSON format)",
         parser=json.loads,
     ),
+    processor_name: str | None = typer.Option(
+        None,
+        "--processor",
+        help="Optional processor identifier for multimodal models. Defaults to the model name when a vision_config is present.",
+    ),
     tp_size: int = typer.Option(1, "--tp-size", help="Tensor parallelism degree to use for the model"),
     tracker_name: ExperimentTracker | None = typer.Option(
         None, "--tracker", help="Experiment tracker to report results to"
@@ -76,8 +101,18 @@ def train(
     assert isinstance(train_dataset, Dataset)
     config = AutoConfig.from_pretrained(model_name)
     tokenizer = AutoTokenizer.from_pretrained(model_name)
+    if processor_name:
+        processor = AutoProcessor.from_pretrained(processor_name)
+    elif getattr(config, "vision_config", None) is not None:
+        processor = AutoProcessor.from_pretrained(model_name)
+    else:
+        processor = None
     tracker = get_tracker(tracker_name, config, **tracker_args)
     loader = get_loader(loader_name)
+    loader_signature = inspect.signature(loader)
+    loader_kwargs = {}
+    if "processor" in loader_signature.parameters and processor is not None:
+        loader_kwargs["processor"] = processor
 
     model_class = get_model_class(config)
     mesh = jax.make_mesh((1, tp_size), ("dp", "tp"))
@@ -89,7 +124,7 @@ def train(
         load_checkpoint(load_checkpoint_path, config, model)
 
     num_steps = train_dataset.num_rows / batch_size
-    for step, (batch, metrics) in enumerate(loader(tokenizer, train_dataset, batch_size)):
+    for step, (batch, metrics) in enumerate(loader(tokenizer, train_dataset, batch_size, **loader_kwargs)):
         if max_steps and step >= max_steps:
             break
 

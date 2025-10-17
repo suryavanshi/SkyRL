@@ -13,3 +13,5 @@ nav:
     - running/tpus.md
   - "CLI Reference": reference.md
   - "Contributing": contributing.md
+  - "Design":
+    - "Vision support plan": design/vision_support_plan.md
