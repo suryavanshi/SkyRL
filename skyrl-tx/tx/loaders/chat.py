@@ -5,7 +5,11 @@ from transformers import PreTrainedTokenizer
 from tx.loaders.common import LoaderIterator
 
 
-def chat(tokenizer: PreTrainedTokenizer, dataset: Dataset, batch_size: int) -> LoaderIterator:
+def chat(
+    tokenizer: PreTrainedTokenizer,
+    dataset: Dataset,
+    batch_size: int,
+) -> LoaderIterator:
     "Data loader that applies the chat template. It returns an iterator over (batch, metrics) elements."
 
     for data in dataset.shuffle().iter(batch_size=batch_size):
